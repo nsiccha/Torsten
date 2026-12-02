@@ -690,18 +690,21 @@ torsten_math    git@github.com:metrumresearchgroup/torsten_math.git (push)
 #+end_src
 so that next we can call 
 #+begin_src bash
-  ./substree_update.sh cmdstan_branch stan_branch math_branch torsten_math_branch
+  ./subtree_update.sh cmdstan_ref stan_ref math_ref torsten_math_ref [stanc3_ref]
 #+end_src
-to create the container repo based on the branch name given for each
-module. By default the script uses =torsten-develop= branch for
-=cmdstan=, =stan=, =math=, and =develop= branch for
-=torsten_math=. That is,
+to create the container repo based on the branch, tag or commit given for
+each module. Supply all five exact commit IDs when assembling a reviewed
+component set, including the compiler; each ref is fetched from its named
+remote above. The four-argument form keeps the historical compiler branch
+=torsten-develop=. With no arguments, the script uses =torsten-develop= for
+=cmdstan=, =stan=, =math= and =stanc3=, and =develop= for =torsten_math=.
+That is,
 #+begin_src bash
-  ./substree_update.sh
+  ./subtree_update.sh
 #+end_src
 is equivalent to
 #+begin_src bash
-  ./substree_update.sh torsten-develop torsten-develop torsten-develop develop
+  ./subtree_update.sh torsten-develop torsten-develop torsten-develop develop torsten-develop
 #+end_src
 
 After updating the container we can revise the documentation and
