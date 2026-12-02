@@ -71,6 +71,13 @@ class AssemblyFailures(unittest.TestCase):
         self.assertEqual([call[-1] for call in additions],
                          branches + ["torsten-develop"])
 
+    def test_explicit_compiler_ref(self):
+        refs = ["cmdstan-next", "stan-next", "math-next", "torsten-next", "dogfood"]
+        result, calls = self.launch(*refs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        additions = [call for call in calls if call[:2] == ["subtree", "add"]]
+        self.assertEqual([call[-1] for call in additions], refs)
+
     def test_every_git_failure_stops_before_the_next_operation(self):
         result, success_calls = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -83,7 +90,7 @@ class AssemblyFailures(unittest.TestCase):
 
     def test_incomplete_branch_list_does_not_change_the_repository(self):
         # A partial branch list cannot specify the four component refs.
-        for count in (1, 2, 3, 5):
+        for count in (1, 2, 3, 6):
             with self.subTest(count=count):
                 result, calls = self.launch(*(["develop"] * count))
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -122,11 +129,17 @@ class LocalGitAssembly(unittest.TestCase):
         self.git(path, "add", ".")
         self.git(path, "commit", "-qm", "fixture")
 
-    def launch(self):
-        return subprocess.run(["bash", SCRIPT.name], cwd=self.root, env=self.env,
+    def launch(self, *refs):
+        return subprocess.run(["bash", SCRIPT.name, *refs], cwd=self.root, env=self.env,
                               capture_output=True, text=True, timeout=45)
 
     def test_assembles_five_real_local_subtrees(self):
+        self.assemble_local_sources()
+
+    def test_assembles_exact_revisions_including_compiler(self):
+        self.assemble_local_sources(exact_refs=True)
+
+    def assemble_local_sources(self, exact_refs=False):
         sources = {
             "cmdstan": ("torsten-develop", {"version": "cmdstan", "stan/old": "old"}),
             "stan": ("torsten-develop", {"version": "stan", "lib/stan_math/old": "old"}),
@@ -134,11 +147,14 @@ class LocalGitAssembly(unittest.TestCase):
             "torsten_math": ("develop", {"version": "torsten_math"}),
             "stanc3": ("torsten-develop", {"version": "stanc3"}),
         }
+        refs = []
         for name, (branch, files) in sources.items():
             repo = self.base / name
-            self.init_repo(repo, branch, files)
+            self.init_repo(repo, "dogfood" if exact_refs else branch, files)
             self.git(self.root, "remote", "add", name, str(repo))
-        result = self.launch()
+            if exact_refs:
+                refs.append(self.git(repo, "rev-parse", "HEAD").stdout.strip())
+        result = self.launch(*refs)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for name, prefix in {
             "cmdstan": "cmdstan", "stan": "cmdstan/stan",

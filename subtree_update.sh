@@ -1,10 +1,11 @@
 #!/bin/bash
 set -e
 
-if [ $# -ne 0 ] && [ $# -ne 4 ]; then
-    echo "Usage: $0 [cmdstan_branch stan_branch math_branch torsten_math_branch]" >&2
+if [ $# -ne 0 ] && [ $# -ne 4 ] && [ $# -ne 5 ]; then
+    echo "Usage: $0 [cmdstan_ref stan_ref math_ref torsten_math_ref [stanc3_ref]]" >&2
     exit 2
 fi
+stanc3_branch=${5:-torsten-develop}
 
 # Do not discard tracked edits or include unrelated staged work in the commits.
 git diff --quiet
@@ -46,5 +47,5 @@ git subtree add --prefix=cmdstan/stan/lib/stan_math/stan/math/torsten --squash t
 
 
 # include stanc3 for debugging
-echo "Adding stanc3 torsten-develop branch"
-git subtree add --prefix=stanc3 --squash stanc3 torsten-develop
+echo "Adding stanc3 ${stanc3_branch} ref"
+git subtree add --prefix=stanc3 --squash stanc3 "${stanc3_branch}"
