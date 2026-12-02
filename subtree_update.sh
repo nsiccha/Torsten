@@ -1,7 +1,14 @@
-#!/bin/bash  
-echo "Removing previous submodules"
-git rm -rf cmdstan/stan/lib/stan_math/stan/math/torsten cmdstan/stan/lib/stan_math cmdstan/stan cmdstan stanc3 && git commit -am "rm previous container"
-rm -rf cmdstan stanc3
+#!/bin/bash
+set -e
+
+if [ $# -ne 0 ] && [ $# -ne 4 ]; then
+    echo "Usage: $0 [cmdstan_branch stan_branch math_branch torsten_math_branch]" >&2
+    exit 2
+fi
+
+# Do not discard tracked edits or include unrelated staged work in the commits.
+git diff --quiet
+git diff --cached --quiet
 
 if [ $# -eq 0 ]
 then
@@ -16,17 +23,26 @@ else
     torsten_math_branch=$4
 fi
 
+echo "Removing previous submodules"
+git rm -r cmdstan/stan/lib/stan_math/stan/math/torsten cmdstan/stan/lib/stan_math cmdstan/stan cmdstan stanc3
+git commit -m "rm previous container"
+
+# git rm leaves untracked/ignored files intact. If they block a subtree add,
+# let Git report it instead of deleting files that do not belong to this script.
 echo "Adding cmdstan ${cmdstan_branch} branch"
-git subtree add --prefix=cmdstan --squash cmdstan ${cmdstan_branch}
-git rm -rf cmdstan/stan && git commit -am "rm stan"
+git subtree add --prefix=cmdstan --squash cmdstan "${cmdstan_branch}"
+git rm -r cmdstan/stan
+git commit -m "rm stan"
 echo "Adding stan ${stan_branch} branch"
-git subtree add --prefix=cmdstan/stan --squash stan ${stan_branch}
-git rm -rf cmdstan/stan/lib/stan_math && git commit -am "rm math"
+git subtree add --prefix=cmdstan/stan --squash stan "${stan_branch}"
+git rm -r cmdstan/stan/lib/stan_math
+git commit -m "rm math"
 echo "Adding math ${math_branch} branch"
-git subtree add --prefix=cmdstan/stan/lib/stan_math --squash math ${math_branch}
-git rm -rf cmdstan/stan/lib/stan_math/stan/math/torsten && git commit -am "rm torsten_math"
+git subtree add --prefix=cmdstan/stan/lib/stan_math --squash math "${math_branch}"
+git rm -r cmdstan/stan/lib/stan_math/stan/math/torsten
+git commit -m "rm torsten_math"
 echo "Adding torsten_math ${torsten_math_branch} branch"
-git subtree add --prefix=cmdstan/stan/lib/stan_math/stan/math/torsten --squash torsten_math ${torsten_math_branch}
+git subtree add --prefix=cmdstan/stan/lib/stan_math/stan/math/torsten --squash torsten_math "${torsten_math_branch}"
 
 
 # include stanc3 for debugging

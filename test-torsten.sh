@@ -36,9 +36,9 @@ while :; do
         -u|--unit)
             echo ""
             echo 'Torsten library tests'
-            pushd cmdstan/stan/lib/stan_math/
-            ./runTests.py -j3 stan/math/torsten/test/unit
-            popd
+            pushd cmdstan/stan/lib/stan_math/ || exit $?
+            ./runTests.py -j3 stan/math/torsten/test/unit || exit $?
+            popd || exit $?
             ;;
         # -m|--model)
         #     echo ""
