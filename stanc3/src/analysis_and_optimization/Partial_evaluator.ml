@@ -1,14 +1,13 @@
 (* A partial evaluator for use in static analysis and optimization *)
 
-open Core
-open Core.Poly
+open Std
 open Middle
 
 exception Rejected of Location_span.t * string
 
 let rec is_int query Expr.{pattern; _} =
   match pattern with
-  | Lit (Int, i) | Lit (Real, i) -> float_of_string i = float_of_int query
+  | Lit (Int, i) | Lit (Real, i) -> Float.of_string i = Float.of_int query
   | Promotion (e, _, _) -> is_int query e
   | _ -> false
 
@@ -21,8 +20,8 @@ let apply_prefix_operator_int (op : string) i =
         | "PMinus__" -> -i
         | "PNot__" -> if i = 0 then 1 else 0
         | s ->
-            Common.ICE.internal_compiler_error
-              [%message "Not an int prefix operator: " s]) )
+            Common.ICE.internal_errorf "Not an int prefix operator: %s" [s]
+            [@coverage off]) )
 
 let apply_prefix_operator_real (op : string) i =
   Expr.Pattern.Lit
@@ -32,8 +31,8 @@ let apply_prefix_operator_real (op : string) i =
         | "PPlus__" -> i
         | "PMinus__" -> -.i
         | s ->
-            Common.ICE.internal_compiler_error
-              [%message "Not a real prefix operator: " s]) )
+            Common.ICE.internal_errorf "Not a real prefix operator: %s" [s]
+            [@coverage off]) )
 
 let apply_operator_int (op : string) i1 i2 =
   Expr.Pattern.Lit
@@ -44,7 +43,7 @@ let apply_operator_int (op : string) i1 i2 =
         | "Minus__" -> i1 - i2
         | "Times__" -> i1 * i2
         | "Divide__" | "IntDivide__" -> i1 / i2
-        | "Modulo__" -> i1 % i2
+        | "Modulo__" -> Int.rem i1 i2
         | "Equals__" -> Bool.to_int (i1 = i2)
         | "NEquals__" -> Bool.to_int (i1 <> i2)
         | "Less__" -> Bool.to_int (i1 < i2)
@@ -52,8 +51,8 @@ let apply_operator_int (op : string) i1 i2 =
         | "Greater__" -> Bool.to_int (i1 > i2)
         | "Geq__" -> Bool.to_int (i1 >= i2)
         | s ->
-            Common.ICE.internal_compiler_error
-              [%message "Not an int operator: " s]) )
+            Common.ICE.internal_errorf "Not an int operator: %s" [s]
+            [@coverage off]) )
 
 let apply_arithmetic_operator_real (op : string) r1 r2 =
   Expr.Pattern.Lit
@@ -65,8 +64,8 @@ let apply_arithmetic_operator_real (op : string) r1 r2 =
         | "Times__" -> r1 *. r2
         | "Divide__" -> r1 /. r2
         | s ->
-            Common.ICE.internal_compiler_error
-              [%message "Not a real operator: " s]) )
+            Common.ICE.internal_errorf "Not a real operator: %s" [s]
+            [@coverage off]) )
 
 let apply_logical_operator_real (op : string) r1 r2 =
   Expr.Pattern.Lit
@@ -80,8 +79,17 @@ let apply_logical_operator_real (op : string) r1 r2 =
         | "Greater__" -> Bool.to_int (r1 > r2)
         | "Geq__" -> Bool.to_int (r1 >= r2)
         | s ->
-            Common.ICE.internal_compiler_error
-              [%message "Not a logical operator: " s]) )
+            Common.ICE.internal_errorf "Not a logical operator: %s" [s]
+            [@coverage off]) )
+
+let stan_math_return_type name args =
+  let arg_types = List.map ~f:Expr.Typed.fun_arg args in
+  match Operator.of_string_opt name with
+  | Some op ->
+      Option.map
+        (Frontend.Typechecker.operator_stan_math_return_type op arg_types)
+        ~f:fst
+  | None -> Frontend.Typechecker.stan_math_return_type name arg_types
 
 let is_multi_index = function
   | Index.MultiIndex _ | Upfrom _ | Between _ | All -> true
@@ -99,27 +107,15 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
           match kind with
           | UserDefined _ | CompilerInternal _ -> FunApp (kind, l)
           | StanLib (f, suffix, mem_type) ->
-              let get_fun_or_op_rt_opt name l' =
-                let argument_types =
-                  List.map ~f:(fun x -> Expr.Typed.(adlevel_of x, type_of x)) l'
-                in
-                Operator.of_string_opt name
-                |> Option.value_map
-                     ~f:(fun op ->
-                       Frontend.Typechecker.operator_stan_math_return_type op
-                         argument_types
-                       |> Option.map ~f:fst)
-                     ~default:
-                       (Frontend.Typechecker.stan_math_return_type name
-                          argument_types) in
-              let try_partially_evaluate_stanlib e =
+              let try_partially_evaluate_stanlib e' =
                 Expr.Pattern.(
-                  match e with
-                  | FunApp (StanLib (f', suffix', mem_type), l') -> (
-                      match get_fun_or_op_rt_opt f' l' with
-                      | Some _ -> FunApp (StanLib (f', suffix', mem_type), l')
-                      | None -> FunApp (StanLib (f, suffix, mem_type), l))
-                  | e -> e) in
+                  match e' with
+                  | FunApp (StanLib (f', _, _), l')
+                    when not (String.equal f f' && l == l') -> (
+                      match stan_math_return_type f' l' with
+                      | Some _ -> e'
+                      | None -> e.pattern)
+                  | _ -> e') in
               let lub_mem_pat lst =
                 Mem_pattern.lub_mem_pat (List.cons mem_type lst) in
               try_partially_evaluate_stanlib
@@ -257,7 +253,7 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
                 | ( "categorical_lpmf"
                   , [ y
                     ; { pattern=
-                          FunApp (StanLib ("inv_logit", FnPlain, mem), [alpha])
+                          FunApp (StanLib ("softmax", FnPlain, mem), [alpha])
                       ; _ } ] ) ->
                     FunApp
                       ( StanLib
@@ -265,7 +261,7 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
                       , [y; alpha] )
                 | ( "categorical_rng"
                   , [ { pattern=
-                          FunApp (StanLib ("inv_logit", FnPlain, mem), [alpha])
+                          FunApp (StanLib ("softmax", FnPlain, mem), [alpha])
                       ; _ } ] ) ->
                     FunApp
                       ( StanLib
@@ -1020,18 +1016,21 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
                     | _ -> FunApp (kind, l))
                 | _ -> FunApp (kind, l)))
       | TernaryIf (e1, e2, e3) -> (
-          match
-            ( eval_expr ~preserve_stability e1
-            , eval_expr ~preserve_stability e2
-            , eval_expr ~preserve_stability e3 )
-          with
-          | x, _, e3' when is_int 0 x -> e3'.pattern
-          | {pattern= Lit (Int, _); _}, e2', _ -> e2'.pattern
-          | e1', e2', e3' -> TernaryIf (e1', e2', e3'))
+          match eval_expr ~preserve_stability e1 with
+          | x when is_int 0 x -> (eval_expr ~preserve_stability e3).pattern
+          | {pattern= Lit (Int, _); _} ->
+              (eval_expr ~preserve_stability e2).pattern
+          | e1' ->
+              TernaryIf
+                ( e1'
+                , try_eval_expr ~preserve_stability e2
+                , try_eval_expr ~preserve_stability e3 ))
       | EAnd (e1, e2) -> (
           match
-            (eval_expr ~preserve_stability e1, eval_expr ~preserve_stability e2)
+            ( eval_expr ~preserve_stability e1
+            , try_eval_expr ~preserve_stability e2 )
           with
+          | x, _ when is_int 0 x -> x.pattern
           | {pattern= Lit (Int, s1); _}, {pattern= Lit (Int, s2); _} ->
               let i1, i2 = (Int.of_string s1, Int.of_string s2) in
               Lit (Int, Int.to_string (Bool.to_int (i1 <> 0 && i2 <> 0)))
@@ -1041,8 +1040,10 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
           | e1', e2' -> EAnd (e1', e2'))
       | EOr (e1, e2) -> (
           match
-            (eval_expr ~preserve_stability e1, eval_expr ~preserve_stability e2)
+            ( eval_expr ~preserve_stability e1
+            , try_eval_expr ~preserve_stability e2 )
           with
+          | x, _ when is_int 1 x -> x.pattern
           | {pattern= Lit (Int, s1); _}, {pattern= Lit (Int, s2); _} ->
               let i1, i2 = (Int.of_string s1, Int.of_string s2) in
               Lit (Int, Int.to_string (Bool.to_int (i1 <> 0 || i2 <> 0)))
@@ -1052,13 +1053,16 @@ let rec eval_expr ?(preserve_stability = false) (e : Expr.Typed.t) =
           | e1', e2' -> EOr (e1', e2'))
       | TupleProjection
           ({pattern= FunApp (CompilerInternal FnMakeTuple, ts); _}, ix) ->
-          (List.nth_exn ts (ix - 1)).pattern
+          (List.nth ts (ix - 1)).pattern
       | TupleProjection (e, ix) -> TupleProjection (eval_expr e, ix)
       | Indexed (e, l) ->
           (* TODO: do something clever with array and matrix expressions here?
              Note that we could also constant fold array sizes if we keep those
              around on declarations. *)
           Indexed (eval_expr e, List.map ~f:(Index.map eval_expr) l)) }
+
+and try_eval_expr ?(preserve_stability = false) expr =
+  try eval_expr ~preserve_stability expr with Rejected _ -> expr
 
 let rec simplify_index_expr pattern =
   Expr.(
@@ -1069,7 +1073,10 @@ let rec simplify_index_expr pattern =
            single)
           :: outer_tl )
       when List.exists ~f:is_multi_index inner_indices -> (
-        match List.split_while ~f:(Fn.non is_multi_index) inner_indices with
+        let idx =
+          List.find_index ~f:is_multi_index inner_indices
+          |> Option.value ~default:(List.length inner_indices) in
+        match List.split_n inner_indices idx with
         | inner_singles, MultiIndex first_multi :: inner_tl ->
             (* foo [arr1, ..., arrN] [i1, ..., iN] ->
              * foo [arr1[i1]] [arr[i2]] ... [arrN[iN]]
@@ -1113,12 +1120,31 @@ let rec simplify_index_expr pattern =
                    ; meta }
                  , outer_tl ))
         | inner_singles, (([] | Single _ :: _) as multis) ->
-            Common.ICE.internal_compiler_error
-              [%message
-                " There must be a multi-index."
-                  (inner_singles : Expr.Typed.t Index.t list)
-                  (multis : Expr.Typed.t Index.t list)])
+            Common.ICE.(
+              let pp = Fmt.list (Index.pp Expr.Typed.pp) in
+              internal_errorf
+                "There must be a multi-index. singles %t multis %t "
+                [pp $ inner_singles; pp $ multis]) [@coverage off])
     | e -> e)
+
+let expand_indices name known_sizes indices =
+  (match String.Map.find_opt name known_sizes with
+    | None -> indices
+    | Some s ->
+        List.mapi indices ~f:(fun i idx ->
+            match (Array.get s i, idx) with
+            | Some s, Index.Between (l, u) when Expr.Typed.equal s u ->
+                Index.Upfrom l
+            | _ -> idx))
+  |> List.map ~f:(function
+    | Index.Upfrom n when Expr.Typed.equal n Expr.Helpers.loop_bottom ->
+        Index.All
+    | i -> i)
+
+let expand_indices_expr known_sizes = function
+  | Expr.Pattern.Indexed (({Expr.pattern= Var name; _} as obj), indices) ->
+      Expr.Pattern.Indexed (obj, expand_indices name known_sizes indices)
+  | e -> e
 
 let remove_trailing_alls_expr = function
   | Expr.Pattern.Indexed (obj, indices) ->
@@ -1130,25 +1156,113 @@ let remove_trailing_alls_expr = function
       Expr.Pattern.Indexed (obj, remove_trailing_alls indices)
   | e -> e
 
-let rec simplify_indices_expr expr =
+let rec simplify_indices_expr known_sizes expr =
   Expr.(
     let pattern =
-      expr.pattern |> remove_trailing_alls_expr |> simplify_index_expr
-      |> Expr.Pattern.map simplify_indices_expr in
+      expr.pattern
+      |> expand_indices_expr known_sizes
+      |> remove_trailing_alls_expr |> simplify_index_expr
+      |> Expr.Pattern.map (simplify_indices_expr known_sizes) in
     {expr with pattern})
 
-let try_eval_expr expr = try eval_expr expr with Rejected _ -> expr
+type declsize_info =
+  { known_sizes: Expr.Typed.t option Array.t String.Map.t
+  ; deps: (string * int) list String.Map.t }
 
-let rec eval_stmt s =
+let empty_sizes = {known_sizes= String.Map.empty; deps= String.Map.empty}
+
+let copy_context (info : declsize_info) : declsize_info =
+  {info with known_sizes= String.Map.map info.known_sizes ~f:Array.copy}
+
+let add_known_size (info : declsize_info) (name : string)
+    (sizes : Expr.Typed.t list) : declsize_info =
+  let sizes =
+    sizes
+    |> List.map ~f:(fun d ->
+        if Mir_utils.cannot_duplicate_expr d then None else Some d) in
+  if List.exists ~f:Option.is_some sizes then
+    let deps =
+      List.filter_mapi sizes ~f:(fun i -> function
+        | None -> None
+        | Some d -> Some (i, Mir_utils.expr_var_names_set d))
+      |> List.fold_left ~init:info.deps ~f:(fun init (i, names) ->
+          Set.Poly.fold names ~init ~f:(fun key ->
+              String.Map.update ~key ~f:(fun l ->
+                  Some ((name, i) :: Option.value l ~default:[])))) in
+    { known_sizes=
+        String.Map.add info.known_sizes ~key:name ~data:(Array.of_list sizes)
+    ; deps }
+  else info
+
+let erase_lval (info : declsize_info) lval =
+  { info with
+    deps=
+      String.Map.update info.deps ~key:(Stmt.Helpers.lhs_variable lval)
+        ~f:(fun l ->
+          Option.iter l ~f:(fun l ->
+              List.iter l ~f:(fun (name, i) ->
+                  Option.iter (String.Map.find_opt name info.known_sizes)
+                    ~f:(fun a -> Array.set a i None)));
+          None) }
+
+let rec erase_stmt (info : declsize_info) = function
+  | {Stmt.pattern= Assignment (lval, _, _); _} -> erase_lval info lval
+  | {pattern; _} -> Stmt.Pattern.fold Fun.const erase_stmt info pattern
+
+let rec eval_stmt info Stmt.{pattern; meta} =
+  let expr = Fun.compose eval_expr (simplify_indices_expr info.known_sizes) in
+  let stmts init = List.fold_left_map ~init ~f:eval_stmt in
+  let swrap pattern = Stmt.{pattern; meta} in
   try
-    Stmt.
-      { s with
-        pattern=
-          Pattern.map
-            (Fn.compose eval_expr simplify_indices_expr)
-            eval_stmt s.pattern }
+    match pattern with
+    | Decl {decl_adtype; decl_id; decl_type= Type.Sized st; initialize} ->
+        let st = SizedType.map expr st in
+        let initialize = Stmt.Pattern.map_decl_init expr initialize in
+        ( add_known_size info decl_id (SizedType.get_dims st)
+        , Decl {decl_adtype; decl_id; decl_type= Type.Sized st; initialize}
+          |> swrap )
+    | Assignment ((LVariable name, indices), type_, value) ->
+        let indices =
+          List.map indices ~f:(Index.map expr)
+          |> expand_indices name info.known_sizes in
+        let lval = (Stmt.Pattern.LVariable name, indices) in
+        let value = expr value in
+        (erase_lval info lval, Assignment (lval, type_, value) |> swrap)
+    | Assignment (lval, type_, value) ->
+        let lval = Stmt.Pattern.map_lvalue expr lval in
+        let value = expr value in
+        (erase_lval info lval, Assignment (lval, type_, value) |> swrap)
+    | SList s ->
+        let info, s = stmts info s in
+        (info, SList s |> swrap)
+    | Block s ->
+        let _, s = stmts info s in
+        (info, Block s |> swrap)
+    | Profile (name, s) ->
+        let _, s = stmts info s in
+        (info, Profile (name, s) |> swrap)
+    | For {loopvar; lower; upper; body} ->
+        let lower = expr lower in
+        let info = erase_stmt info body in
+        let upper = expr upper in
+        let info, body = eval_stmt info body in
+        (info, For {loopvar; lower; upper; body} |> swrap)
+    | While (cond, body) ->
+        let info, body = eval_stmt (erase_stmt info body) body in
+        (info, While (expr cond, body) |> swrap)
+    | IfElse (cond, thn, None) ->
+        let cond = expr cond in
+        let info, thn = eval_stmt info thn in
+        (info, IfElse (cond, thn, None) |> swrap)
+    | IfElse (cond, thn, Some els) ->
+        let cond = expr cond in
+        let _, thn = eval_stmt (copy_context info) thn in
+        let info, els = eval_stmt info els in
+        (erase_stmt info thn, IfElse (cond, thn, Some els) |> swrap)
+    | other -> (info, Stmt.Pattern.map expr Fun.id other |> swrap)
   with Rejected (loc, m) ->
-    { Stmt.pattern= NRFunApp (CompilerInternal FnReject, [Expr.Helpers.str m])
-    ; meta= loc }
+    ( info
+    , { pattern= NRFunApp (CompilerInternal FnReject, [Expr.Helpers.str m])
+      ; meta= loc } )
 
-let eval_prog p : Program.Typed.t = Program.map try_eval_expr eval_stmt Fn.id p
+let eval_stmt s = eval_stmt empty_sizes s |> snd

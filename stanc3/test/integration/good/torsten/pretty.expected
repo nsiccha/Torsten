@@ -1,4 +1,4 @@
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_ln_interp.stan
+  $ stanc --auto-format pmx_ln_interp.stan
 data {
   int nObs;
   array[nObs] real xObs;
@@ -36,7 +36,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_group.stan
+  $ stanc --auto-format pmx_solve_group.stan
 functions {
   vector ode(real t, vector y, array[] real theta, array[] real x,
              array[] int x_int) {
@@ -240,7 +240,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_linode.stan
+  $ stanc --auto-format pmx_solve_linode.stan
 data {
   // General data items
   int<lower=1> nID;
@@ -455,7 +455,7 @@ generated quantities {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_ode.stan
+  $ stanc --auto-format pmx_solve_ode.stan
 functions {
   vector ode_rhs(real t, vector x, array[] real parms, array[] real x_r,
                  array[] int x_i) {
@@ -632,7 +632,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_onecpt.stan
+  $ stanc --auto-format pmx_solve_onecpt.stan
 data {
   int<lower=1> nt; // number of events
   int<lower=1> nObs; // number of observation
@@ -668,7 +668,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_onecpt_effcpt.stan
+  $ stanc --auto-format pmx_solve_onecpt_effcpt.stan
 data {
   int<lower=1> nt; // number of events
   int<lower=1> nObs; // number of observation
@@ -707,7 +707,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_twocpt.stan
+  $ stanc --auto-format pmx_solve_twocpt.stan
 data {
   int<lower=1> nt; // number of events
   int<lower=1> nObs; // number of observation
@@ -747,7 +747,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_twocpt_effcpt.stan
+  $ stanc --auto-format pmx_solve_twocpt_effcpt.stan
 data {
   int<lower=1> nt; // number of events
   int<lower=1> nObs; // number of observation
@@ -790,7 +790,7 @@ model {
 }
 
 [exit 0]
-  $ ../../../../../install/default/bin/stanc --auto-format pmx_solve_twocpt_ode.stan
+  $ stanc --auto-format pmx_solve_twocpt_ode.stan
 functions {
   vector FK_ODE(real t, vector y, vector y_pk, array[] real theta,
                 array[] real rdummy, array[] int idummy) {

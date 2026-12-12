@@ -1,8 +1,10 @@
-open Core
+open Std
+open Std.Sexp_conv
 open Analysis_and_optimization.Optimize
 open Middle
 open Common
 open Analysis_and_optimization.Mir_utils
+open Analysis_and_optimization.Dataflow_types
 
 let reset_and_mir_of_string s =
   Gensym.reset_danger_use_cautiously ();
@@ -27,7 +29,7 @@ let%expect_test "map_rec_stmt_loc" =
     | Stmt.Pattern.NRFunApp (CompilerInternal FnPrint, [s]) ->
         Stmt.Pattern.NRFunApp (CompilerInternal FnPrint, [s; s])
     | x -> x in
-  let mir = Program.map Fn.id (map_rec_stmt_loc f) Fn.id mir in
+  let mir = Program.map Fun.id (map_rec_stmt_loc f) Fun.id mir in
   Fmt.str "@[<v>%a@]" Program.Typed.pp mir |> print_endline;
   [%expect
     {|
@@ -73,7 +75,7 @@ let%expect_test "map_rec_state_stmt_loc" =
       Stmt.{pattern= SList mir.log_prob; meta= Location_span.empty} in
   let mir = {mir with log_prob= [mir_stmt]} in
   Fmt.str "@[<v>%a@]" Program.Typed.pp mir |> print_endline;
-  print_endline (string_of_int num);
+  print_endline (Int.to_string num);
   [%expect
     {|
       log_prob {
@@ -2193,8 +2195,8 @@ model {
     target += bernoulli_lupmf(y_arr| inv_logit(x_vector));
     target += binomial_lpmf(y_arr| j, inv_logit(x_vector));
     target += binomial_lupmf(y_arr| j, inv_logit(x_vector));
-    target += categorical_lpmf(y_arr| inv_logit(x_vector));
-    target += categorical_lupmf(y_arr| inv_logit(x_vector));
+    target += categorical_lpmf(y_arr| softmax(x_vector));
+    target += categorical_lupmf(y_arr| softmax(x_vector));
     target += columns_dot_product(x_matrix, x_matrix);
     target += dot_product(x_vector, x_vector);
     target += inv(sqrt(x_vector));
@@ -3101,6 +3103,72 @@ let%expect_test "lazy code motion, 13" =
         if(PNot__(emit_generated_quantities__)) return;
       } |}]
 
+let%expect_test "lazy code motion name reuse" =
+  let mir =
+    reset_and_mir_of_string
+      {|
+      model {
+        {
+          array[2, 3] int vs;
+          for (v in vs) {
+          }
+        }
+
+        {
+          matrix[2, 3] vs;
+          for (v in vs) {
+          }
+        }
+      } |}
+  in
+  let mir = lazy_code_motion mir in
+  let mir = list_collapsing mir in
+  let mir = block_fixing mir in
+  Fmt.str "@[<v>%a@]" Program.Typed.pp mir |> print_endline;
+  [%expect
+    {|
+    log_prob {
+      data array[] int lcm_sym7__;
+      real lcm_sym6__;
+      int lcm_sym5__;
+      data int lcm_sym4__;
+      int lcm_sym3__;
+      {
+        {
+          array[array[int, 3], 2] vs;
+          for(sym1__ in 1:FnLength__(vs)) {
+            {
+              data array[] int v;
+              v = vs[sym1__];
+            }
+          }
+        }
+        {
+          matrix[2, 3] vs;
+          for(sym1__ in 1:rows(vs)) {
+            lcm_sym5__ = FnLength__(vs[sym1__]);
+            {
+              for(sym2__ in 1:lcm_sym5__) {
+                {
+                  real v;
+                  v = vs[sym1__, sym2__];
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+
+    generate_quantities {
+      data int lcm_sym2__;
+      data int lcm_sym1__;
+      if(PNot__(emit_transformed_parameters__ || emit_generated_quantities__)) return;
+      if(PNot__(emit_generated_quantities__)) return;
+    }
+    |}]
+
 let%expect_test
     "cool example: expression propagation + partial evaluation + lazy code \
      motion + dead code elimination" =
@@ -3313,7 +3381,7 @@ let%expect_test "adlevel_optimization" =
           data real z_data;
           if((1 > 2)) y = (y + promote(x, real, data)); else y = (y + w);
           if((2 > 1)) z = y;
-          if((3 > 1)) z_data = promote(x, real, var);
+          if((3 > 1)) z_data = promote(x, real, data);
           FnPrint__(z);
           FnPrint__(z_data);
         }
@@ -3330,7 +3398,7 @@ let%expect_test "adlevel_optimization" =
           data real z_data;
           if((1 > 2)) y = (y + promote(x, real, data)); else y = (y + w);
           if((2 > 1)) z = y;
-          if((3 > 1)) z_data = promote(x, real, var);
+          if((3 > 1)) z_data = promote(x, real, data);
           FnPrint__(z);
           FnPrint__(z_data);
         }
@@ -3460,7 +3528,7 @@ let%expect_test "adlevel_optimization expressions" =
                    (Promotion
                     ((pattern (Var x))
                      (meta ((type_ UInt) (loc <opaque>) (adlevel DataOnly))))
-                    UReal AutoDiffable))
+                    UReal DataOnly))
                   (meta ((type_ UReal) (loc <opaque>) (adlevel DataOnly))))))
                (meta <opaque>))
               ()))
@@ -3512,7 +3580,7 @@ let%expect_test "adlevel_optimization 2" =
       log_prob {
         real w;
         data real w_trans;
-        w_trans = promote(1, real, var);
+        w_trans = promote(1, real, data);
         {
           data int x;
           array[real, 2] y;
@@ -3520,7 +3588,7 @@ let%expect_test "adlevel_optimization 2" =
           data real z_data;
           if((1 > 2)) y[1] = (y[1] + promote(x, real, data)); else y[2] = (y[2] + w);
           if((2 > 1)) z = y[1];
-          if((3 > 1)) z_data = promote(x, real, var);
+          if((3 > 1)) z_data = promote(x, real, data);
           FnPrint__(z);
           FnPrint__(z_data);
         }
@@ -3531,7 +3599,7 @@ let%expect_test "adlevel_optimization 2" =
         data real w;
         data real w_trans;
         if(PNot__(emit_transformed_parameters__ || emit_generated_quantities__)) return;
-        w_trans = promote(1, real, var);
+        w_trans = promote(1, real, data);
         {
           data int x;
           data array[real, 2] y;
@@ -3539,7 +3607,7 @@ let%expect_test "adlevel_optimization 2" =
           data real z_data;
           if((1 > 2)) y[1] = (y[1] + promote(x, real, data)); else y[2] = (y[2] + w);
           if((2 > 1)) z = y[1];
-          if((3 > 1)) z_data = promote(x, real, var);
+          if((3 > 1)) z_data = promote(x, real, data);
           FnPrint__(z);
           FnPrint__(z_data);
         }
@@ -3560,7 +3628,1410 @@ let%expect_test "Mapping acts recursively" =
     Stmt.Pattern.NRFunApp
       ( CompilerInternal (FnWriteParam {var= from; unconstrain_opt= None})
       , [from] ) in
-  let m = Expr.Typed.Map.of_alist_exn [(from, into)] in
+  let m = ExprMap.of_list [(from, into)] in
   let s' = expr_subst_stmt_base m s in
   Fmt.str "@[<v>%a@]" Stmt.Located.pp (unpattern s') |> print_endline;
   [%expect {| (FnWriteParam(unconstrain_opt())(var y))__(y); |}]
+
+(* ---- loop vectorization ---- *)
+
+let print_vectorized s =
+  let mir = vectorize_loops (reset_and_mir_of_string s) |> partial_evaluation in
+  List.iter mir.functions_block ~f:(fun fd ->
+      Fmt.str "@[<v>%a@]" (Program.pp_fun_def Stmt.Located.pp) fd
+      |> print_endline);
+  Fmt.str "@[<v>%a@]" (Fmt.list ~sep:Fmt.cut Stmt.Located.pp) mir.log_prob
+  |> print_endline
+
+let%expect_test "vectorize: full-range density loop becomes one density" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] y;
+      }
+      parameters {
+        real alpha;
+        real beta;
+        real<lower=0> sigma;
+      }
+      model {
+        vector[N] mu = alpha + beta * x;
+        for (n in 1 : N) {
+          target += normal_lpdf(y[n] | mu[n], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real alpha;
+    real beta;
+    real sigma;
+    {
+      FnValidateSize__("mu", "N", N);
+      vector[N] mu;
+      mu = fma(beta, x, alpha);
+      target += normal_lpdf(y, mu, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: tilde keeps its propto suffix" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        vector[N] mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          y[n] ~ normal(mu[n], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[N] mu;
+    real sigma;
+    {
+      target += normal_lupdf(y, mu, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: partial range slices instead of bailing" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 3 : N) {
+          target += normal_lpdf(y[n] | mu, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    real sigma;
+    {
+      target += normal_lpdf(y[3:], mu, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: lpmf over an int outcome array" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        array[N] int<lower=0, upper=1> y;
+      }
+      parameters {
+        vector[N] eta;
+      }
+      model {
+        for (n in 1 : N) {
+          y[n] ~ bernoulli_logit(eta[n]);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[N] eta;
+    {
+      target += bernoulli_logit_lupmf(y, eta);
+    }
+    |}]
+
+let%expect_test "vectorize: no argument varies with the loop variable" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(0.5 | mu, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    real sigma;
+    {
+      target += ((N - 0) * normal_lpdf(0.5, mu, sigma));
+    }
+    |}]
+
+let%expect_test "vectorize bail: loop variable used as a value" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(y[n] | n, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      for(n in 1:N) {
+        target += normal_lpdf(y[n], promote(n, real, data), sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: truncation lowers to a multi-statement body" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          y[n] ~ normal(mu, sigma) T[0, ];
+        }
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    real sigma;
+    {
+      target += normal_lupdf(y, mu, sigma);
+      for(n in 1:N) {
+        if((y[n] < 0)) target += FnNegInf__(); else target += PMinus__(normal_lccdf(
+                                                                       promote(
+                                                                       0, real,
+                                                                       data), mu,
+                                                                       sigma));
+      }
+    }
+    |}]
+
+let%expect_test "vectorize bail: user-defined densities are not vectorized" =
+  print_vectorized
+    {|
+      functions {
+        real foo_lpdf(real y, real mu) {
+          return -square(y - mu);
+        }
+      }
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real mu;
+      }
+      model {
+        for (n in 1 : N) {
+          y[n] ~ foo(mu);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real foo_lpdf(real y, real mu) {
+      {
+        return PMinus__(square((y - mu)));
+      }
+    }
+    real mu;
+    {
+      for(n in 1:N) {
+        target += foo_lupdf(y[n], mu);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: indirect indexing becomes a multi-index gather" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        int<lower=1> J;
+        array[N] int<lower=1, upper=J> county;
+        vector[N] y;
+      }
+      parameters {
+        vector[J] alpha;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(y[n] | alpha[county[n]], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[J] alpha;
+    real sigma;
+    {
+      target += normal_lpdf(y, alpha[county], sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: partial-range gather slices the index array" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        int<lower=1> J;
+        array[N] int<lower=1, upper=J> county;
+        vector[N] y;
+      }
+      parameters {
+        vector[J] alpha;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 2 : N) {
+          target += normal_lpdf(y[n] | alpha[county[n]], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[J] alpha;
+    real sigma;
+    {
+      target += normal_lpdf(y[2:], alpha[county[2:]], sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: assignment loop with a gather (radon_county)" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        int<lower=1> J;
+        array[N] int<lower=1, upper=J> county;
+        vector[N] y;
+      }
+      parameters {
+        vector[J] a;
+        real<lower=0> sigma;
+      }
+      model {
+        vector[N] y_hat;
+        for (i in 1 : N) {
+          y_hat[i] = a[county[i]];
+        }
+        y ~ normal(y_hat, sigma);
+      }
+      |};
+  [%expect
+    {|
+    vector[J] a;
+    real sigma;
+    {
+      FnValidateSize__("y_hat", "N", N);
+      vector[N] y_hat;
+      y_hat[:] = a[county];
+      target += normal_lupdf(y, y_hat, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: assignment loop widens arithmetic" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] w;
+      }
+      parameters {
+        real alpha;
+        real beta;
+      }
+      model {
+        vector[N] mu;
+        vector[N] v;
+        for (n in 1 : N) {
+          mu[n] = alpha + beta * x[n];
+        }
+        for (n in 1 : N) {
+          v[n] = x[n] * w[n] / mu[n];
+        }
+        target += normal_lpdf(v | mu, 1);
+      }
+      |};
+  [%expect
+    {|
+    real alpha;
+    real beta;
+    {
+      FnValidateSize__("mu", "N", N);
+      vector[N] mu;
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      mu[:] = fma(beta, x, alpha);
+      v[:] = ((x .* w) ./ mu);
+      target += normal_lpdf(v, mu, promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize: assignment loop widens vectorized functions" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+      }
+      parameters {
+        vector[N] u;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          v[n] = exp(x[n]) + sqrt(square(u[n]));
+        }
+        target += normal_lpdf(v | 0, 1);
+      }
+      |};
+  [%expect
+    {|
+    vector[N] u;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      v[:] = (exp(x) + sqrt(square(u)));
+      target += normal_lpdf(v, promote(0, real, data), promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: assignment reading the written vector" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+      }
+      parameters {
+        vector[N] u;
+      }
+      model {
+        vector[N] v;
+        v[1] = 0.5;
+        for (n in 2 : N) {
+          v[n] = v[n - 1] + u[n];
+        }
+        target += normal_lpdf(v | 0, 1);
+      }
+      |};
+  [%expect
+    {|
+    vector[N] u;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      v[1] = 0.5;
+      for(n in 2:N) {
+        v[n] = (v[(n - 1)] + u[n]);
+      }
+      target += normal_lpdf(v, promote(0, real, data), promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: density value assigned, not summed" =
+  (* normal_lpdf used as a value. Widening it would compute one summed lp where
+     the loop stored per-element lps. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real mu;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          v[n] = normal_lpdf(y[n] | mu, 1);
+        }
+        target += sum(v);
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      for(n in 1:N) {
+        v[n] = normal_lpdf(y[n], mu, promote(1, real, data));
+      }
+      target += sum(v);
+    }
+    |}]
+
+let%expect_test "vectorize bail: offset index and invariant rhs" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+      }
+      parameters {
+        real alpha;
+      }
+      model {
+        vector[N] v;
+        vector[N] w;
+        for (n in 1 : N) {
+          v[n] = alpha;
+        }
+        for (n in 2 : N) {
+          w[n] = x[n - 1];
+        }
+        target += normal_lpdf(v | w, 1);
+      }
+      |};
+  [%expect
+    {|
+    real alpha;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      FnValidateSize__("w", "N", N);
+      vector[N] w;
+      for(n in 1:N) {
+        v[n] = alpha;
+      }
+      for(n in 2:N) {
+        w[n] = x[(n - 1)];
+      }
+      target += normal_lpdf(v, w, promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: mixed lane containers under an operator" =
+  (* x widens to an array and u to a vector. Neither Times nor EltTimes takes
+     that pair, so the loop stays. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        array[N] real x;
+      }
+      parameters {
+        vector[N] u;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          v[n] = x[n] * u[n];
+        }
+        target += normal_lpdf(v | 0, 1);
+      }
+      |};
+  [%expect
+    {|
+    vector[N] u;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      for(n in 1:N) {
+        v[n] = (x[n] * u[n]);
+      }
+      target += normal_lpdf(v, promote(0, real, data), promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize: doubly indirect indexing" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        int<lower=1> J;
+        array[N] int<lower=1, upper=N> site;
+        array[N] int<lower=1, upper=J> county;
+        vector[N] y;
+      }
+      parameters {
+        vector[J] alpha;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(y[n] | alpha[county[site[n]]], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[J] alpha;
+    real sigma;
+    {
+      target += normal_lpdf(y, alpha[county[site]], sigma);
+    }
+    |}]
+
+let%expect_test "vectorize bail: invariant container argument" =
+  (* Each iteration sums over all of mu. The vectorized call would zip mu
+     against y elementwise. Both typecheck, so the classifier must refuse
+     container invariants. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        vector[N] mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          y[n] ~ normal(mu, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[N] mu;
+    real sigma;
+    {
+      for(n in 1:N) {
+        target += normal_lupdf(y[n], mu, sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: array target takes an array right-hand side" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        array[N] real x;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        array[N] real v;
+        for (n in 1 : N) {
+          v[n] = exp(x[n]);
+        }
+        target += normal_lpdf(v | 0, sigma);
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      FnValidateSize__("v", "N", N);
+      array[real, N] v;
+      v[:] = exp(x);
+      target += normal_lpdf(v, promote(0, real, data), sigma);
+    }
+    |}]
+
+let%expect_test "vectorize bail: array target with a vector right-hand side" =
+  (* The loop assigned real into real, but the widened rhs is a vector and the
+     target an array, so the sliced assignment would not typecheck.
+     GLM_Binomial_model's generated quantities have this shape. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+      }
+      parameters {
+        vector[N] logit_p;
+      }
+      model {
+        array[N] real p;
+        for (n in 1 : N) {
+          p[n] = inv_logit(logit_p[n]);
+        }
+        target += normal_lpdf(p | 0, 1);
+      }
+      |};
+  [%expect
+    {|
+    vector[N] logit_p;
+    {
+      FnValidateSize__("p", "N", N);
+      array[real, N] p;
+      for(n in 1:N) {
+        p[n] = inv_logit(logit_p[n]);
+      }
+      target += normal_lpdf(p, promote(0, real, data), promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: side-effecting invariant argument" =
+  (* The rewrite would evaluate the invariant argument once instead of N times,
+     and a _lp call changes the target each time. *)
+  print_vectorized
+    {|
+      functions {
+        real bump_lp(real x) {
+          target += x;
+          return x;
+        }
+      }
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(y[n] | bump_lp(sigma), sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real bump_lp(real x) {
+      {
+        target += x;
+        return x;
+      }
+    }
+    real sigma;
+    {
+      for(n in 1:N) {
+        target += normal_lpdf(y[n], bump_lp(sigma), sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: transformed data sizes are trusted" =
+  (* Declared sizes never change at runtime, so a transformed data vector
+     spanning the range appears bare. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+      }
+      transformed data {
+        vector[N] w;
+        w = rep_vector(1.5, N);
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(w[n] | mu, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    real sigma;
+    {
+      target += normal_lpdf(w, mu, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize bail: no vectorized signature (matrix rows)" =
+  (* Each iteration is a valid scalar statement over a row_vector. The sliced
+     argument is a matrix and normal_lpdf has no matrix signature, so the final
+     re-typecheck rejects the rewrite. *)
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        matrix[N, 2] m;
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          target += normal_lpdf(m[n] | mu, sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real mu;
+    real sigma;
+    {
+      for(n in 1:N) {
+        target += normal_lpdf(m[n], mu, sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: loops inside function bodies" =
+  (* Function bodies see only their own arguments, so the slice form is emitted,
+     never a bare name. *)
+  print_vectorized
+    {|
+      functions {
+        real total_lpdf(vector y, real mu, real sigma) {
+          real lp = 0;
+          for (n in 1 : num_elements(y)) {
+            lp += normal_lpdf(y[n] | mu, sigma);
+          }
+          return lp;
+        }
+      }
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        real mu;
+        real<lower=0> sigma;
+      }
+      model {
+        y ~ total(mu, sigma);
+      }
+      |};
+  [%expect
+    {|
+    real total_lpdf(vector y, real mu, real sigma) {
+      {
+        real lp;
+        lp = promote(0, real, var);
+        for(n in 1:num_elements(y)) {
+          lp = (lp + normal_lpdf(y[n], mu, sigma));
+        }
+        return lp;
+      }
+    }
+    real mu;
+    real sigma;
+    {
+      target += total_lupdf(y, mu, sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: generated quantity names are not trusted sizes" =
+  (* A generated quantity is not in scope in the model block, so a model local
+     may reuse its name at another size. The local x has three elements and the
+     loop covers two, so the slice form is required. *)
+  print_vectorized
+    {|
+      model {
+        vector[3] x = rep_vector(1.0, 3);
+        for (i in 1 : 2) {
+          x[i] ~ std_normal();
+        }
+      }
+      generated quantities {
+        vector[2] x;
+      }
+      |};
+  [%expect
+    {|
+    {
+      vector[3] x;
+      x = rep_vector(1.0, 3);
+      target += std_normal_lupdf(x[1:2]);
+    }
+    |}]
+
+let%expect_test "vectorize: elementwise power" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] w;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          v[n] = x[n] ^ w[n];
+        }
+        target += normal_lpdf(v | 0, sigma);
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      v[:] = (x ^ w);
+      target += normal_lpdf(v, promote(0, real, data), sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: row_vector lanes" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        row_vector[N] r;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        row_vector[N] v;
+        for (n in 1 : N) {
+          v[n] = r[n] * 2;
+        }
+        target += normal_lpdf(v | 0, sigma);
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      FnValidateSize__("v", "N", N);
+      row_vector[N] v;
+      v[:] = (r * promote(2, real, data));
+      target += normal_lpdf(v, promote(0, real, data), sigma);
+    }
+    |}]
+
+let%expect_test "vectorize bail: side effect inside an assignment" =
+  print_vectorized
+    {|
+      functions {
+        real bump_lp(real x) {
+          target += x;
+          return x;
+        }
+      }
+      data {
+        int<lower=0> N;
+        vector[N] x;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          v[n] = x[n] + bump_lp(sigma);
+        }
+        target += normal_lpdf(v | 0, sigma);
+      }
+      |};
+  [%expect
+    {|
+    real bump_lp(real x) {
+      {
+        target += x;
+        return x;
+      }
+    }
+    real sigma;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      for(n in 1:N) {
+        v[n] = (x[n] + bump_lp(sigma));
+      }
+      target += normal_lpdf(v, promote(0, real, data), sigma);
+    }
+    |}]
+
+let%expect_test "vectorize: reassigned size keeps the required rhs slice" =
+  print_vectorized
+    {|
+      data {
+        int<lower=1> N;
+        vector[N] x;
+      }
+      model {
+        int M = N;
+        vector[M] y = x;
+        M = N - 1;
+        vector[M] z;
+        for (i in 1 : M) {
+          z[i] = y[i];
+        }
+        print(z);
+      }
+      |};
+  [%expect
+    {|
+    {
+      int M;
+      M = N;
+      FnValidateSize__("y", "M", M);
+      vector[M] y;
+      y = x;
+      M = (N - 1);
+      FnValidateSize__("z", "M", M);
+      vector[M] z;
+      z[:] = y[1:M];
+      FnPrint__(z);
+    }
+    |}]
+
+let%expect_test "vectorize bail: rng inside an assignment" =
+  print_vectorized
+    {|
+      functions {
+        real draw_sum_rng(vector x) {
+          vector[num_elements(x)] draws;
+          for (n in 1 : num_elements(x)) {
+            draws[n] = x[n] + normal_rng(0, 1);
+          }
+          return sum(draws);
+        }
+      }
+      model {}
+      |};
+  [%expect
+    {|
+    real draw_sum_rng(vector x) {
+      {
+        data int draws_1dim__ = num_elements(x);
+        FnValidateSize__("draws", "num_elements(x)", draws_1dim__);
+        vector[draws_1dim__] draws;
+        for(n in 1:num_elements(x)) {
+          draws[n] = (x[n] + normal_rng(0, 1));
+        }
+        return sum(draws);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: independent statements in one loop" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] y;
+      }
+      parameters {
+        real alpha;
+      }
+      model {
+        vector[N] v;
+        vector[N] w;
+        for (n in 1 : N) {
+          v[n] = x[n] + alpha;
+          w[n] = y[n] * 2;
+        }
+        target += normal_lpdf(v | w, 1);
+      }
+      |};
+  [%expect
+    {|
+    real alpha;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      FnValidateSize__("w", "N", N);
+      vector[N] w;
+      v[:] = (x + alpha);
+      w[:] = (y * promote(2, real, data));
+      target += normal_lpdf(v, w, promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: statements in one loop interfere" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+      }
+      parameters {
+        real alpha;
+      }
+      model {
+        vector[N] v;
+        vector[N] w;
+        for (n in 1 : N) {
+          v[n] = x[n] + alpha;
+          w[n] = v[n] * 2;
+        }
+        target += normal_lpdf(v | w, 1);
+      }
+      |};
+  [%expect
+    {|
+    real alpha;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      FnValidateSize__("w", "N", N);
+      vector[N] w;
+      for(n in 1:N) {
+        v[n] = (x[n] + alpha);
+        w[n] = (v[n] * promote(2, real, data));
+      }
+      target += normal_lpdf(v, w, promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize: statements inside a profile block" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] y;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        for (n in 1 : N) {
+          profile("lik") {
+            target += normal_lpdf(y[n] | x[n], sigma);
+          }
+        }
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      profile("lik"){
+        target += normal_lpdf(y, x, sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize bail: a profile block hides an interfering write" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+        vector[N] y;
+      }
+      parameters {
+        real<lower=0> sigma;
+      }
+      model {
+        vector[N] v;
+        for (n in 1 : N) {
+          profile("mu") {
+            v[n] = x[n] + 1;
+          }
+          target += normal_lpdf(y[n] | v[n], sigma);
+        }
+      }
+      |};
+  [%expect
+    {|
+    real sigma;
+    {
+      FnValidateSize__("v", "N", N);
+      vector[N] v;
+      for(n in 1:N) {
+        profile("mu"){
+          v[n] = (x[n] + promote(1, real, data));
+        }
+        target += normal_lpdf(y[n], v[n], sigma);
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: two statements in one loop" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] y;
+      }
+      parameters {
+        vector[N] x;
+      }
+      model {
+        for (i in 1 : N) {
+          x[i] ~ std_normal();
+          y[i] ~ normal(x[i], 1);
+        }
+      }
+      |};
+  [%expect
+    {|
+    vector[N] x;
+    {
+      target += std_normal_lupdf(x);
+      target += normal_lupdf(y, x, promote(1, real, data));
+    }
+    |}]
+
+let%expect_test "vectorize bail: strange loops" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        int<lower=0> M;
+        vector[N] x;
+        row_vector[N] y;
+        array[N] real z;
+      }
+      model {
+        vector[N] a;
+        row_vector[N] b;
+        array[N] real c;
+        for (i in 1 : N) {
+          vector[M] g;
+          x[i] ~ std_normal();
+          for (j in 1 : M) {
+            g[j] = x[j];
+          }
+          a[i] = exp(x[i]);
+          int m = M;
+          for (k in 1:m) {
+            exp(g[k]) ~ std_normal();
+          }
+          for (k in 1 : m) {
+            g[k] ~ std_normal();
+            m -= 1;
+          }
+        }
+        for (i in 1 : N) {
+          x[i] ~ std_normal();
+          for (j in 1 : N) {
+            y[i] ~ std_normal();
+            print(target());
+          }
+          c[i] = z[i];
+        }
+      }
+      |};
+  [%expect
+    {|
+    {
+      FnValidateSize__("a", "N", N);
+      vector[N] a;
+      FnValidateSize__("b", "N", N);
+      row_vector[N] b;
+      FnValidateSize__("c", "N", N);
+      array[real, N] c;
+      target += std_normal_lupdf(x);
+      a[:] = exp(x);
+      for(i in 1:N) {
+        FnValidateSize__("g", "M", M);
+        vector[M] g;
+        g[:] = x[1:M];
+        int m;
+        m = M;
+        target += std_normal_lupdf(exp(g[1:m]));
+        for(k in 1:m) {
+          target += std_normal_lupdf(g[k]);
+          m = (m - 1);
+        }
+      }
+      c[:] = z;
+      for(i in 1:N) {
+        target += std_normal_lupdf(x[i]);
+        for(j in 1:N) {
+          target += std_normal_lupdf(y[i]);
+          FnPrint__(target());
+        }
+      }
+    }
+    |}]
+
+let%expect_test "vectorize bail: break and continue" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        vector[N] x;
+      }
+      model {
+        for (k in 1 : N) {
+          x[k] ~ std_normal();
+          if (x[k] < 0) {
+            break;
+          }
+        }
+        for (i in 1:N) {
+          if (x[i] < 0) continue;
+          x[i] ~ std_normal();
+        }
+        vector[N] b;
+        for (i in 1 : N) {
+          while (1) break;
+          b[i] = exp(x[i]);
+        }
+      }
+      |};
+  [%expect
+    {|
+    {
+      for(k in 1:N) {
+        target += std_normal_lupdf(x[k]);
+        if((x[k] < 0)) {
+          break;
+        }
+      }
+      for(i in 1:N) {
+        if((x[i] < 0)) continue;
+        target += std_normal_lupdf(x[i]);
+      }
+      FnValidateSize__("b", "N", N);
+      vector[N] b;
+      b[:] = exp(x);
+      for(i in 1:N) {
+        while(1) break;
+      }
+    }
+    |}]
+
+let%expect_test "vectorize bail: rng bounds" =
+  print_vectorized
+    {|
+      functions {
+        void loops_rng(int N, vector a) {
+          vector[N] x;
+          vector[poisson_rng(10)] w;
+          for (i in 1 : N) {
+            x[i] = a[i];
+            vector[10] y;
+            for (k in poisson_rng(5) : 10) {
+              y[k] = x[k];
+            }
+            for (k in 1 : poisson_rng(5)) {
+              y[k] = x[k];
+            }
+          }
+          for (i in 1 : size(w)) {
+            w[i] = a[i];
+          }
+          for (i in 1 : poisson_rng(10)) {
+            x[i] = exp(a[i]);
+          }
+          for (i in poisson_rng(10) : N) {
+            x[i] = a[i];
+          }
+        }
+      }
+      |};
+  [%expect
+    {|
+    void loops_rng(int N, vector a) {
+      {
+        FnValidateSize__("x", "N", N);
+        vector[N] x;
+        data int w_1dim__ = poisson_rng(10);
+        FnValidateSize__("w", "poisson_rng(10)", w_1dim__);
+        vector[w_1dim__] w;
+        for(i in 1:N) {
+          x[i] = a[i];
+          vector[10] y;
+          for(k in poisson_rng(5):10) {
+            y[k] = x[k];
+          }
+          for(k in 1:poisson_rng(5)) {
+            y[k] = x[k];
+          }
+        }
+        for(i in 1:size(w)) {
+          w[i] = a[i];
+        }
+        for(i in 1:poisson_rng(10)) {
+          x[i] = exp(a[i]);
+        }
+        for(i in poisson_rng(10):N) {
+          x[i] = a[i];
+        }
+      }
+    }
+    |}]
+
+let%expect_test "vectorize: multiple indexing" =
+  print_vectorized
+    {|
+      data {
+        int<lower=0> N;
+        array[N] int x;
+      }
+      parameters {
+        array[N] vector[N] y;
+        array[N] row_vector[N] z;
+      }
+      model {
+        array[N,size([target()]),N] int a;
+        matrix[N,N] w1;
+        matrix[N,N] w2;
+        matrix[N,N] w3;
+        matrix[N,N] w4;
+        for (i in 1 : N) {
+          a[i,1,1] = x[i];
+          y[i,x[i]] ~ std_normal();
+          for (j in 1 : N) {
+            w1[i,j] = y[i,j];
+            w2[j,i] = y[i,j];
+            w3[i,j] = z[i,j];
+            w4[j,i] = z[i,j];
+            y[i,i] ~ std_normal();
+          }
+        }
+      }
+      |};
+  [%expect
+    {|
+    array[vector[N], N] y;
+    array[row_vector[N], N] z;
+    {
+      FnValidateSize__("a", "N", N);
+      data int a_2dim__ = size(FnMakeRowVec__(target()));
+      FnValidateSize__("a", "size([target()])", a_2dim__);
+      FnValidateSize__("a", "N", N);
+      array[array[array[int, N], a_2dim__], N] a;
+      FnValidateSize__("w1", "N", N);
+      FnValidateSize__("w1", "N", N);
+      matrix[N, N] w1;
+      FnValidateSize__("w2", "N", N);
+      FnValidateSize__("w2", "N", N);
+      matrix[N, N] w2;
+      FnValidateSize__("w3", "N", N);
+      FnValidateSize__("w3", "N", N);
+      matrix[N, N] w3;
+      FnValidateSize__("w4", "N", N);
+      FnValidateSize__("w4", "N", N);
+      matrix[N, N] w4;
+      a[:, 1, 1] = x;
+      for(i in 1:N) {
+        target += std_normal_lupdf(y[i, x[i]]);
+        w2[:, i] = y[i];
+        w3[i, :] = z[i];
+        target += ((N - 0) * std_normal_lupdf(y[i, i]));
+        for(j in 1:N) {
+          w1[i, j] = y[i, j];
+          w4[j, i] = z[i, j];
+        }
+      }
+    }
+    |}]

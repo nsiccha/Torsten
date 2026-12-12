@@ -150,7 +150,7 @@ include make/program
 include make/tests
 include make/command
 
-CMDSTAN_VERSION := 2.38.0
+CMDSTAN_VERSION := 2.40.0
 
 .PHONY: help
 help:
