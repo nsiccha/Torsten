@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "prepared_at": "2026-12-12T21:39:34Z",
+  "line": {
+    "repo": "nsiccha/Torsten",
+    "ref": "dogfood",
+    "sha": "275db777c4059932e5d017d5c6a5f467952baf88"
+  },
+  "upstream": {
+    "repo": "metrumresearchgroup/Torsten",
+    "ref": "master",
+    "sha": "71cd8d11f12e66dcd1566333a2f17753c6e40e28"
+  },
+  "problems": [
+    {
+      "id": "launcher",
+      "title": "Return failed Torsten test status",
+      "summary": "A failed unit-test subprocess must cause the launcher to report failure.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": {
+        "title": "[BUG] test-torsten.sh exits 0 when the unit tests fail",
+        "body": "## Description\n\n`test-torsten.sh --unit` runs the Torsten unit tests but does not pass their result on. The relevant lines on `master` are:\n\n```bash\n        -u|--unit)\n            echo \"\"\n            echo 'Torsten library tests'\n            pushd cmdstan/stan/lib/stan_math/\n            ./runTests.py -j3 stan/math/torsten/test/unit\n            popd\n            ;;\n```\n\nThe exit status of `runTests.py` is discarded: the script continues with `popd`, finishes the option loop and exits with status 0. The same happens when `pushd` fails because the directory is missing. A CI job or a release script that calls `./test-torsten.sh --unit` therefore reports success even when tests fail or never ran.\n\n## Example\n\nRun the script against a test runner that fails. From a checkout of Torsten:\n\n```bash\ntmp=$(mktemp -d) && cp test-torsten.sh \"$tmp\" && cd \"$tmp\"\nmkdir -p cmdstan/stan/lib/stan_math\nprintf '#!/bin/sh\\nexit 1\\n' > cmdstan/stan/lib/stan_math/runTests.py\nchmod +x cmdstan/stan/lib/stan_math/runTests.py\nbash ./test-torsten.sh --unit; echo \"exit status: $?\"\n```\n\n## Expected Output\n\n`exit status: 1`, the status of the failing runner. Currently this prints `exit status: 0`, and it also prints 0 when the `cmdstan/stan/lib/stan_math` directory does not exist at all.\n\nA minimal fix is to stop at the first failing step:\n\n```bash\n            pushd cmdstan/stan/lib/stan_math/ || exit $?\n            ./runTests.py -j3 stan/math/torsten/test/unit || exit $?\n            popd || exit $?\n```\n\nThis change, with a small Python test file that runs the script against stub runners (passing, failing, missing runner, missing directory), is in [this commit](https://github.com/nsiccha/Torsten/commit/4a59e79998c0d9abd432a42a9f25bdc575cd6fad). With the change both cases above exit with status 1. The real unit-test suite was not run as part of this.\n\n#### Current Version:\n0.91.0 (`master` at 71cd8d1)\n",
+        "prepared_at": "2026-12-12T21:13:22Z"
+      },
+      "fix": {
+        "originals": [
+          "4a59e79998c0d9abd432a42a9f25bdc575cd6fad"
+        ],
+        "commits": []
+      },
+      "depends_on": [],
+      "requires": [],
+      "validation": [
+        {
+          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "tests": [
+            "tests/test_subtree_update.py",
+            "tests/test_test_torsten.py"
+          ],
+          "result": "passed",
+          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+        }
+      ]
+    },
+    {
+      "id": "subtrees",
+      "title": "Stop on unsafe subtree assembly",
+      "summary": "The release assembly script must stop when a subtree operation fails or its inputs are unsafe.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": {
+        "title": "[BUG] subtree_update.sh keeps going after a failed step and commits unrelated local changes",
+        "body": "## Description\n\n`subtree_update.sh` rebuilds the `cmdstan`, `stan`, `math`, `torsten_math` and `stanc3` subtrees. On `master` it has no error handling, and three of its habits can damage a checkout:\n\n1. **It does not stop when a step fails.** There is no `set -e`. If a `git subtree add` fails (a remote is not configured, a branch name is wrong, the network is down), the script carries on with the next `git rm` and `git subtree add`.\n2. **`git commit -am` commits whatever else is modified.** Line 3 is `git rm -rf … && git commit -am \"rm previous container\"`, and the later `git commit -am \"rm stan\"`, `\"rm math\"` and `\"rm torsten_math\"` do the same. The `-a` adds every modified tracked file in the working tree to that commit, including edits that have nothing to do with the subtrees.\n3. **`rm -rf cmdstan stanc3` runs unconditionally**, whether or not the preceding `git rm` and commit succeeded, and removes untracked and ignored files in those directories too.\n\nThe argument handling is also loose: any argument count other than zero is treated as \"four branch names were given\", and the names are used unquoted. Called with two arguments, the script prints `Adding math  branch` and runs `git subtree add` with an empty ref.\n\n## Example\n\nIn a scratch repository that has the five directories committed, one unrelated tracked file with an uncommitted edit, and no subtree remotes configured:\n\n```bash\ngit init -q demo && cd demo\ngit config user.email demo@example.invalid && git config user.name demo\ncp /path/to/Torsten/subtree_update.sh .\nmkdir -p cmdstan/stan/lib/stan_math/stan/math/torsten stanc3\necho a > cmdstan/stan/lib/stan_math/stan/math/torsten/f; echo b > cmdstan/stan/lib/stan_math/g\necho c > cmdstan/stan/h; echo d > cmdstan/i; echo e > stanc3/j; echo notes > notes.txt\ngit add -A && git commit -q -m base\necho 'unrelated local edit' >> notes.txt\nbash ./subtree_update.sh; echo \"exit status: $?\"\ngit show --stat --format=%s HEAD\n```\n\nWhat happens now:\n\n- every `git subtree add` fails with `fatal: 'cmdstan' does not appear to be a git repository` (and likewise for the others), yet all remaining steps still run;\n- `HEAD` is a new commit `rm previous container` that deletes the five subtree files and also contains the edit to `notes.txt`;\n- `cmdstan` and `stanc3` are gone from the working tree.\n\n## Expected Output\n\nThe script should stop at the first failing command, refuse to start when tracked files have uncommitted changes, and leave unrelated work alone. In the example it should exit non-zero with `HEAD` still at `base` and the directories in place.\n\nA version that does this is in [this commit](https://github.com/nsiccha/Torsten/commit/f4f859c524da50ebedec8fdb469eb5f0575b7607): `set -e`, a usage check on the argument count, `git diff --quiet` and `git diff --cached --quiet` before anything is removed, `git rm -r` followed by a plain `git commit -m` instead of `-am`, quoted refs, and no `rm -rf`. Run on the example above it exits with status 1 and makes no commit. It comes with Python tests that drive the script in temporary repositories, including an assembly of all five subtrees from local repositories. A rebuild against the real remotes was not run with it.\n\n#### Current Version:\n0.91.0 (`master` at 71cd8d1)\n",
+        "prepared_at": "2026-12-12T21:13:22Z"
+      },
+      "fix": {
+        "originals": [
+          "f4f859c524da50ebedec8fdb469eb5f0575b7607"
+        ],
+        "commits": []
+      },
+      "depends_on": [],
+      "requires": [],
+      "validation": [
+        {
+          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "tests": [
+            "tests/test_subtree_update.py",
+            "tests/test_test_torsten.py"
+          ],
+          "result": "passed",
+          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+        }
+      ]
+    },
+    {
+      "id": "ci",
+      "title": "Run wrapper regressions during release CI",
+      "summary": "The release workflow needs current actions and checks for both launcher and assembly behavior.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": null,
+      "fix": {
+        "originals": [
+          "882daa17c66190ab297f40a06388e6d540d779fa"
+        ],
+        "commits": []
+      },
+      "depends_on": [
+        "launcher",
+        "subtrees"
+      ],
+      "requires": [],
+      "validation": [
+        {
+          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "tests": [
+            "tests/test_subtree_update.py",
+            "tests/test_test_torsten.py"
+          ],
+          "result": "passed",
+          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+        }
+      ]
+    },
+    {
+      "id": "revision",
+      "title": "Select an exact compiler revision",
+      "summary": "Assembly needs to accept an exact compiler revision so a release can be reproduced.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": {
+        "title": "[FEATURE] Let subtree_update.sh take the stanc3 revision as an argument",
+        "body": "## Description\n\n`subtree_update.sh` accepts the refs for `cmdstan`, `stan`, `math` and `torsten_math` as its four arguments, but the stanc3 ref is fixed in the last line of the script:\n\n```bash\necho \"Adding stanc3 torsten-develop branch\"\ngit subtree add --prefix=stanc3 --squash stanc3 torsten-develop\n```\n\nSo a release assembled from four pinned refs still takes whatever `torsten-develop` of stanc3 points to at that moment. Rebuilding the same release later, or assembling it from a tag or an exact commit of stanc3, means editing the script.\n\n## Example\n\nAn optional fifth argument that defaults to the current behaviour:\n\n```bash\n./subtree_update.sh <cmdstan_ref> <stan_ref> <math_ref> <torsten_math_ref> [stanc3_ref]\n```\n\n```bash\nstanc3_branch=${5:-torsten-develop}\n...\necho \"Adding stanc3 ${stanc3_branch} ref\"\ngit subtree add --prefix=stanc3 --squash stanc3 \"${stanc3_branch}\"\n```\n\n## Expected Output\n\n- `./subtree_update.sh` and the four-argument form behave exactly as today and use `torsten-develop` for stanc3.\n- With a fifth argument, the stanc3 subtree is added from that ref, which can be a branch, a tag or a commit.\n\nThis is implemented in [this commit](https://github.com/nsiccha/Torsten/commit/3359e07912cdd46010d9d8fab2f9b18f291e93d3), on top of the error-handling changes to the same script. Its tests run the script in temporary repositories; a full rebuild against the real remotes was not run.\n\n#### Current Version:\n0.91.0 (`master` at 71cd8d1)\n",
+        "prepared_at": "2026-12-12T21:13:22Z"
+      },
+      "fix": {
+        "originals": [
+          "3359e07912cdd46010d9d8fab2f9b18f291e93d3"
+        ],
+        "commits": []
+      },
+      "depends_on": [
+        "subtrees"
+      ],
+      "requires": [],
+      "validation": [
+        {
+          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "tests": [
+            "tests/test_subtree_update.py",
+            "tests/test_test_torsten.py"
+          ],
+          "result": "passed",
+          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+        }
+      ]
+    }
+  ]
+}
