@@ -688,23 +688,31 @@ stanc3  git@github.com:metrumresearchgroup/stanc3.git (push)
 torsten_math    git@github.com:metrumresearchgroup/torsten_math.git (fetch)
 torsten_math    git@github.com:metrumresearchgroup/torsten_math.git (push)
 #+end_src
-so that next we can call 
+
+Run =./subtree_update.sh= from the root of a clean release checkout.
+The script replaces the component trees and commits the result. Its syntax is
 #+begin_src bash
-  ./subtree_update.sh cmdstan_ref stan_ref math_ref torsten_math_ref [stanc3_ref]
+  ./subtree_update.sh cmdstan_ref stan_ref math_ref \
+      torsten_math_ref [stanc3_ref]
 #+end_src
-to create the container repo based on the branch, tag or commit given for
-each module. Supply all five exact commit IDs when assembling a reviewed
-component set, including the compiler; each ref is fetched from its named
-remote above. The four-argument form keeps the historical compiler branch
-=torsten-develop=. With no arguments, the script uses =torsten-develop= for
-=cmdstan=, =stan=, =math= and =stanc3=, and =develop= for =torsten_math=.
-That is,
+Each revision can be a branch, tag or commit from the corresponding remote.
+For a reviewed release, supply all five commit IDs. The four-argument
+form uses the tip of =torsten-develop= for =stanc3=. An empty string in
+any position stops the script before it runs Git.
+
+Running =./subtree_update.sh= with no arguments is equivalent to running
 #+begin_src bash
-  ./subtree_update.sh
+  ./subtree_update.sh torsten-develop torsten-develop \
+      torsten-develop develop torsten-develop
 #+end_src
-is equivalent to
+
+The fifth revision selects the bundled =stanc3= source. In a fresh Linux
+checkout, Make downloads the release binary by default. To build the
+bundled source with Dune instead, set =STANC3= to =../stanc3= relative to
+=cmdstan=. Compare the two recipes without building the compiler.
 #+begin_src bash
-  ./subtree_update.sh torsten-develop torsten-develop torsten-develop develop torsten-develop
+  make -C cmdstan -n bin/stanc
+  make -C cmdstan -n STANC3=../stanc3 bin/stanc
 #+end_src
 
 After updating the container we can revise the documentation and

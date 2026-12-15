@@ -5,7 +5,13 @@ if [ $# -ne 0 ] && [ $# -ne 4 ] && [ $# -ne 5 ]; then
     echo "Usage: $0 [cmdstan_ref stan_ref math_ref torsten_math_ref [stanc3_ref]]" >&2
     exit 2
 fi
-stanc3_branch=${5:-torsten-develop}
+for ((i = 1; i <= $#; i++)); do
+    if [ -z "${!i}" ]; then
+        echo "Empty revision at argument $i" >&2
+        exit 2
+    fi
+done
+stanc3_branch=${5-torsten-develop}
 
 # Do not discard tracked edits or include unrelated staged work in the commits.
 git diff --quiet
