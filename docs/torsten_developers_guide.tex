@@ -704,20 +704,31 @@ stanc3  git@github.com:metrumresearchgroup/stanc3.git (push)
 torsten_math    git@github.com:metrumresearchgroup/torsten_math.git (fetch)
 torsten_math    git@github.com:metrumresearchgroup/torsten_math.git (push)
 \end{minted}
-so that next we can call
+
+Run \texttt{./subtree\_update.sh} from the root of a clean release checkout.
+The script replaces the component trees and commits the result. Its syntax is
 \begin{minted}[breaklines=true,fontsize=\footnotesize,breakanywhere=true]{bash}
-./substree_update.sh cmdstan_branch stan_branch math_branch torsten_math_branch
+./subtree_update.sh cmdstan_ref stan_ref math_ref \
+    torsten_math_ref [stanc3_ref]
 \end{minted}
-to create the container repo based on the branch name given for each
-module. By default the script uses \texttt{torsten-develop} branch for
-\texttt{cmdstan}, \texttt{stan}, \texttt{math}, and \texttt{develop} branch for
-\texttt{torsten\_math}. That is,
+Each revision can be a branch, tag or commit from the corresponding remote.
+For a reviewed release, supply all five commit IDs. The four-argument
+form uses the tip of \texttt{torsten-develop} for \texttt{stanc3}. An empty string in
+any position stops the script before it runs Git.
+
+Running \texttt{./subtree\_update.sh} with no arguments is equivalent to running
 \begin{minted}[breaklines=true,fontsize=\footnotesize,breakanywhere=true]{bash}
-./substree_update.sh
+./subtree_update.sh torsten-develop torsten-develop \
+    torsten-develop develop torsten-develop
 \end{minted}
-is equivalent to
+
+The fifth revision selects the bundled \texttt{stanc3} source. In a fresh Linux
+checkout, Make downloads the release binary by default. To build the
+bundled source with Dune instead, set \texttt{STANC3} to \texttt{../stanc3} relative to
+\texttt{cmdstan}. Compare the two recipes without building the compiler.
 \begin{minted}[breaklines=true,fontsize=\footnotesize,breakanywhere=true]{bash}
-./substree_update.sh torsten-develop torsten-develop torsten-develop develop
+make -C cmdstan -n bin/stanc
+make -C cmdstan -n STANC3=../stanc3 bin/stanc
 \end{minted}
 
 After updating the container we can revise the documentation and

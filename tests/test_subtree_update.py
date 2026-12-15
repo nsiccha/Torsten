@@ -98,6 +98,17 @@ class AssemblyFailures(unittest.TestCase):
                 self.assertEqual(calls, [])
                 self.assertTrue(all(marker.exists() for marker in self.markers))
 
+    def test_empty_refs_stop_before_git(self):
+        for count in (4, 5):
+            for position in range(count):
+                with self.subTest(count=count, position=position + 1):
+                    refs = ["develop"] * count
+                    refs[position] = ""
+                    result, calls = self.launch(*refs)
+                    self.assertEqual(calls, [])
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(f"argument {position + 1}", result.stderr)
+
 
 class LocalGitAssembly(unittest.TestCase):
     def setUp(self):
@@ -133,13 +144,8 @@ class LocalGitAssembly(unittest.TestCase):
         return subprocess.run(["bash", SCRIPT.name, *refs], cwd=self.root, env=self.env,
                               capture_output=True, text=True, timeout=45)
 
-    def test_assembles_five_real_local_subtrees(self):
-        self.assemble_local_sources()
-
-    def test_assembles_exact_revisions_including_compiler(self):
-        self.assemble_local_sources(exact_refs=True)
-
-    def assemble_local_sources(self, exact_refs=False):
+    def local_sources(self, *, tags=False):
+        """Return refs to the first version, then advance every default branch."""
         sources = {
             "cmdstan": ("torsten-develop", {"version": "cmdstan", "stan/old": "old"}),
             "stan": ("torsten-develop", {"version": "stan", "lib/stan_math/old": "old"}),
@@ -150,10 +156,52 @@ class LocalGitAssembly(unittest.TestCase):
         refs = []
         for name, (branch, files) in sources.items():
             repo = self.base / name
-            self.init_repo(repo, "dogfood" if exact_refs else branch, files)
+            self.init_repo(repo, branch, files)
             self.git(self.root, "remote", "add", name, str(repo))
-            if exact_refs:
+            if tags:
+                refs.append(f"{name}-reviewed")
+                self.git(repo, "tag", "-a", refs[-1], "-m", "reviewed")
+            else:
                 refs.append(self.git(repo, "rev-parse", "HEAD").stdout.strip())
+            (repo / "version").write_text(name + "-new")
+            self.git(repo, "commit", "-qam", "advance branch")
+        return refs
+
+    def test_empty_refs_leave_checkout_unchanged(self):
+        refs = self.local_sources()
+        (self.root / "stanc3/untracked").write_text("keep this file")
+
+        def snapshot():
+            return (self.git(self.root, "rev-parse", "HEAD").stdout,
+                    (self.root / ".git/index").read_bytes(),
+                    {p.relative_to(self.root): p.read_bytes()
+                     for p in self.root.rglob("*")
+                     if ".git" not in p.parts and p.is_file()})
+
+        before = snapshot()
+        for count in (4, 5):
+            for position in range(count):
+                with self.subTest(count=count, position=position + 1):
+                    args = refs[:count]
+                    args[position] = ""
+                    result = self.launch(*args)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(snapshot(), before)
+
+    def test_assembles_five_real_local_subtrees(self):
+        self.local_sources()
+        self.check_assembly([])
+
+    def test_assembles_exact_revisions_including_compiler(self):
+        self.check_assembly(self.local_sources())
+
+    def test_assembles_annotated_tags(self):
+        self.check_assembly(self.local_sources(tags=True))
+
+    def test_omitted_compiler_uses_latest_branch(self):
+        self.check_assembly(self.local_sources()[:4])
+
+    def check_assembly(self, refs):
         result = self.launch(*refs)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for name, prefix in {
@@ -162,7 +210,9 @@ class LocalGitAssembly(unittest.TestCase):
             "torsten_math": "cmdstan/stan/lib/stan_math/stan/math/torsten",
             "stanc3": "stanc3",
         }.items():
-            self.assertEqual((self.root / prefix / "version").read_text(), name)
+            default = not refs or (name == "stanc3" and len(refs) == 4)
+            expected = name + "-new" if default else name
+            self.assertEqual((self.root / prefix / "version").read_text(), expected)
         self.assertEqual((self.root / "keep").read_text(), "unrelated tracked content")
         self.assertEqual(self.git(self.root, "status", "--porcelain").stdout, "")
 
