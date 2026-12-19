@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "prepared_at": "2026-12-12T21:39:34Z",
+  "prepared_at": "2026-12-19T21:36:46Z",
   "line": {
     "repo": "nsiccha/Torsten",
     "ref": "dogfood",
-    "sha": "275db777c4059932e5d017d5c6a5f467952baf88"
+    "sha": "96f1a91d9ac289136d377286bf5a1eca35c140ba"
   },
   "upstream": {
     "repo": "metrumresearchgroup/Torsten",
@@ -33,13 +33,13 @@
       "requires": [],
       "validation": [
         {
-          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "base": "96f1a91d9ac289136d377286bf5a1eca35c140ba",
           "tests": [
             "tests/test_subtree_update.py",
             "tests/test_test_torsten.py"
           ],
           "result": "passed",
-          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+          "detail": "19 wrapper tests passed. No release workflow or Stan build ran."
         }
       ]
     },
@@ -64,13 +64,13 @@
       "requires": [],
       "validation": [
         {
-          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "base": "96f1a91d9ac289136d377286bf5a1eca35c140ba",
           "tests": [
             "tests/test_subtree_update.py",
             "tests/test_test_torsten.py"
           ],
           "result": "passed",
-          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+          "detail": "19 wrapper tests passed. No release workflow or Stan build ran."
         }
       ]
     },
@@ -94,13 +94,13 @@
       "requires": [],
       "validation": [
         {
-          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "base": "96f1a91d9ac289136d377286bf5a1eca35c140ba",
           "tests": [
             "tests/test_subtree_update.py",
             "tests/test_test_torsten.py"
           ],
           "result": "passed",
-          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+          "detail": "19 wrapper tests passed. No release workflow or Stan build ran."
         }
       ]
     },
@@ -127,13 +127,42 @@
       "requires": [],
       "validation": [
         {
-          "base": "a1c7021cd7f49b6220a066e953de159b288a493f",
+          "base": "96f1a91d9ac289136d377286bf5a1eca35c140ba",
           "tests": [
             "tests/test_subtree_update.py",
             "tests/test_test_torsten.py"
           ],
           "result": "passed",
-          "detail": "15 wrapper tests passed on the parent. Both scripts and both test files are unchanged on the merge. No release workflow or Stan build ran."
+          "detail": "19 wrapper tests passed. No release workflow or Stan build ran."
+        }
+      ]
+    },
+    {
+      "id": "empty-revisions",
+      "title": "Refuse empty component revisions",
+      "summary": "An empty string passed as a component revision let the assembly script continue with a default or an invalid reference. It now stops before running Git.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": null,
+      "fix": {
+        "originals": [
+          "a62ca2f7f45f98ae9602d366f36e1423e33f10b9"
+        ],
+        "commits": []
+      },
+      "depends_on": [
+        "revision"
+      ],
+      "requires": [],
+      "validation": [
+        {
+          "base": "96f1a91d9ac289136d377286bf5a1eca35c140ba",
+          "tests": [
+            "tests/test_subtree_update.py",
+            "tests/test_test_torsten.py"
+          ],
+          "result": "passed",
+          "detail": "19 wrapper tests passed. No release workflow or Stan build ran."
         }
       ]
     }
