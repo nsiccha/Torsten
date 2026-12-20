@@ -11,47 +11,37 @@ for ((i = 1; i <= $#; i++)); do
         exit 2
     fi
 done
-stanc3_branch=${5-torsten-develop}
 
 # Do not discard tracked edits or include unrelated staged work in the commits.
 git diff --quiet
 git diff --cached --quiet
 
-if [ $# -eq 0 ]
-then
-    cmdstan_branch="torsten-develop"
-    stan_branch="torsten-develop"
-    math_branch="torsten-develop"
-    torsten_math_branch="develop"
-else
-    cmdstan_branch=$1
-    stan_branch=$2
-    math_branch=$3
-    torsten_math_branch=$4
-fi
+add_component() {
+    local remote=$1 prefix=$2 ref=$3
+    echo "Adding $remote at $ref"
+    git subtree add --prefix="$prefix" --squash "$remote" "$ref"
+}
 
-echo "Removing previous submodules"
-git rm -r cmdstan/stan/lib/stan_math/stan/math/torsten cmdstan/stan/lib/stan_math cmdstan/stan cmdstan stanc3
+# Each parent supplies a placeholder at the next component's destination.
+replace_nested_component() {
+    local remote=$1 prefix=$2
+    git rm -r "$prefix"
+    git commit -m "rm $remote"
+    add_component "$@"
+}
+
+stan=cmdstan/stan
+math=$stan/lib/stan_math
+torsten_math=$math/stan/math/torsten
+
+# Only remove tracked files. Git will stop if an untracked file blocks an import.
+echo "Removing previous components"
+git rm -r "$torsten_math" "$math" "$stan" cmdstan stanc3
 git commit -m "rm previous container"
 
-# git rm leaves untracked/ignored files intact. If they block a subtree add,
-# let Git report it instead of deleting files that do not belong to this script.
-echo "Adding cmdstan ${cmdstan_branch} branch"
-git subtree add --prefix=cmdstan --squash cmdstan "${cmdstan_branch}"
-git rm -r cmdstan/stan
-git commit -m "rm stan"
-echo "Adding stan ${stan_branch} branch"
-git subtree add --prefix=cmdstan/stan --squash stan "${stan_branch}"
-git rm -r cmdstan/stan/lib/stan_math
-git commit -m "rm math"
-echo "Adding math ${math_branch} branch"
-git subtree add --prefix=cmdstan/stan/lib/stan_math --squash math "${math_branch}"
-git rm -r cmdstan/stan/lib/stan_math/stan/math/torsten
-git commit -m "rm torsten_math"
-echo "Adding torsten_math ${torsten_math_branch} branch"
-git subtree add --prefix=cmdstan/stan/lib/stan_math/stan/math/torsten --squash torsten_math "${torsten_math_branch}"
-
-
-# include stanc3 for debugging
-echo "Adding stanc3 ${stanc3_branch} ref"
-git subtree add --prefix=stanc3 --squash stanc3 "${stanc3_branch}"
+default_branch=torsten-develop
+add_component cmdstan cmdstan "${1-$default_branch}"
+replace_nested_component stan "$stan" "${2-$default_branch}"
+replace_nested_component math "$math" "${3-$default_branch}"
+replace_nested_component torsten_math "$torsten_math" "${4-develop}"
+add_component stanc3 stanc3 "${5-$default_branch}"

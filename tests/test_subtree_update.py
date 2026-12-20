@@ -6,10 +6,37 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from typing import NamedTuple
 import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "subtree_update.sh"
+
+
+class Component(NamedTuple):
+    remote: str
+    prefix: str
+    placeholder: str = ""
+    branch: str = "torsten-develop"
+
+
+# Keep the expected release layout independent of the assembly script.
+COMPONENTS = (
+    Component("cmdstan", "cmdstan", "stan/old"),
+    Component("stan", "cmdstan/stan", "lib/stan_math/old"),
+    Component("math", "cmdstan/stan/lib/stan_math", "stan/math/torsten/old"),
+    Component("torsten_math", "cmdstan/stan/lib/stan_math/stan/math/torsten", branch="develop"),
+    Component("stanc3", "stanc3"),
+)
+CUSTOM_REFS = tuple(c.remote + "-next" for c in COMPONENTS)
+
+
+def empty_ref_cases(refs):
+    for count in (4, 5):
+        for position in range(count):
+            args = list(refs[:count])
+            args[position] = ""
+            yield position + 1, args
 
 
 class AssemblyFailures(unittest.TestCase):
@@ -52,31 +79,25 @@ class AssemblyFailures(unittest.TestCase):
                  if self.log.exists() else [])
         return result, calls
 
-    def test_success_keeps_component_order_and_default_branches(self):
-        result, calls = self.launch()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        additions = [call for call in calls if call[:2] == ["subtree", "add"]]
-        self.assertEqual([call[-2:] for call in additions], [
-            ["cmdstan", "torsten-develop"], ["stan", "torsten-develop"],
-            ["math", "torsten-develop"], ["torsten_math", "develop"],
-            ["stanc3", "torsten-develop"],
-        ])
-        self.assertTrue(all(marker.exists() for marker in self.markers))
-
-    def test_custom_component_branches(self):
-        branches = ["cmdstan-next", "stan-next", "math-next", "torsten-next"]
-        result, calls = self.launch(*branches)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        additions = [call for call in calls if call[:2] == ["subtree", "add"]]
-        self.assertEqual([call[-1] for call in additions],
-                         branches + ["torsten-develop"])
-
-    def test_explicit_compiler_ref(self):
-        refs = ["cmdstan-next", "stan-next", "math-next", "torsten-next", "dogfood"]
+    def check_additions(self, *refs):
         result, calls = self.launch(*refs)
         self.assertEqual(result.returncode, 0, result.stderr)
         additions = [call for call in calls if call[:2] == ["subtree", "add"]]
-        self.assertEqual([call[-1] for call in additions], refs)
+        self.assertEqual(additions, [
+            ["subtree", "add", f"--prefix={component.prefix}", "--squash",
+             component.remote, refs[i] if i < len(refs) else component.branch]
+            for i, component in enumerate(COMPONENTS)
+        ])
+        self.assertTrue(all(marker.exists() for marker in self.markers))
+
+    def test_success_keeps_component_order_and_default_branches(self):
+        self.check_additions()
+
+    def test_custom_component_branches(self):
+        self.check_additions(*CUSTOM_REFS[:-1])
+
+    def test_explicit_compiler_ref(self):
+        self.check_additions(*CUSTOM_REFS)
 
     def test_every_git_failure_stops_before_the_next_operation(self):
         result, success_calls = self.launch()
@@ -99,15 +120,12 @@ class AssemblyFailures(unittest.TestCase):
                 self.assertTrue(all(marker.exists() for marker in self.markers))
 
     def test_empty_refs_stop_before_git(self):
-        for count in (4, 5):
-            for position in range(count):
-                with self.subTest(count=count, position=position + 1):
-                    refs = ["develop"] * count
-                    refs[position] = ""
-                    result, calls = self.launch(*refs)
-                    self.assertEqual(calls, [])
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn(f"argument {position + 1}", result.stderr)
+        for position, refs in empty_ref_cases(CUSTOM_REFS):
+            with self.subTest(count=len(refs), position=position):
+                result, calls = self.launch(*refs)
+                self.assertEqual(calls, [])
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"argument {position}", result.stderr)
 
 
 class LocalGitAssembly(unittest.TestCase):
@@ -121,8 +139,8 @@ class LocalGitAssembly(unittest.TestCase):
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
         self.init_repo(self.root, "master", {
-            "cmdstan/stan/lib/stan_math/stan/math/torsten/old": "old",
-            "stanc3/old": "old", "keep": "unrelated tracked content",
+            **{f"{c.prefix}/old": "old" for c in COMPONENTS},
+            "keep": "unrelated tracked content",
             SCRIPT.name: SCRIPT.read_text(),
         })
 
@@ -146,17 +164,14 @@ class LocalGitAssembly(unittest.TestCase):
 
     def local_sources(self, *, tags=False):
         """Return refs to the first version, then advance every default branch."""
-        sources = {
-            "cmdstan": ("torsten-develop", {"version": "cmdstan", "stan/old": "old"}),
-            "stan": ("torsten-develop", {"version": "stan", "lib/stan_math/old": "old"}),
-            "math": ("torsten-develop", {"version": "math", "stan/math/torsten/old": "old"}),
-            "torsten_math": ("develop", {"version": "torsten_math"}),
-            "stanc3": ("torsten-develop", {"version": "stanc3"}),
-        }
         refs = []
-        for name, (branch, files) in sources.items():
+        for component in COMPONENTS:
+            name = component.remote
             repo = self.base / name
-            self.init_repo(repo, branch, files)
+            files = {"version": name}
+            if component.placeholder:
+                files[component.placeholder] = "old"
+            self.init_repo(repo, component.branch, files)
             self.git(self.root, "remote", "add", name, str(repo))
             if tags:
                 refs.append(f"{name}-reviewed")
@@ -179,14 +194,11 @@ class LocalGitAssembly(unittest.TestCase):
                      if ".git" not in p.parts and p.is_file()})
 
         before = snapshot()
-        for count in (4, 5):
-            for position in range(count):
-                with self.subTest(count=count, position=position + 1):
-                    args = refs[:count]
-                    args[position] = ""
-                    result = self.launch(*args)
-                    self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertEqual(snapshot(), before)
+        for position, args in empty_ref_cases(refs):
+            with self.subTest(count=len(args), position=position):
+                result = self.launch(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(snapshot(), before)
 
     def test_assembles_five_real_local_subtrees(self):
         self.local_sources()
@@ -204,15 +216,11 @@ class LocalGitAssembly(unittest.TestCase):
     def check_assembly(self, refs):
         result = self.launch(*refs)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for name, prefix in {
-            "cmdstan": "cmdstan", "stan": "cmdstan/stan",
-            "math": "cmdstan/stan/lib/stan_math",
-            "torsten_math": "cmdstan/stan/lib/stan_math/stan/math/torsten",
-            "stanc3": "stanc3",
-        }.items():
-            default = not refs or (name == "stanc3" and len(refs) == 4)
-            expected = name + "-new" if default else name
-            self.assertEqual((self.root / prefix / "version").read_text(), expected)
+        for i, component in enumerate(COMPONENTS):
+            expected = component.remote if i < len(refs) else component.remote + "-new"
+            directory = self.root / component.prefix
+            self.assertEqual((directory / "version").read_text(), expected)
+            self.assertFalse((directory / "old").exists())
         self.assertEqual((self.root / "keep").read_text(), "unrelated tracked content")
         self.assertEqual(self.git(self.root, "status", "--porcelain").stdout, "")
 
